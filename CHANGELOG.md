@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.0](https://github.com/groundsgg/service-player/compare/v2.8.0...v2.9.0) (2026-12-04)
+
+
+### Features
+
+* **profile:** persist profile details and favourite modes ([#156](https://github.com/groundsgg/service-player/issues/156)) ([500bbb2](https://github.com/groundsgg/service-player/commit/500bbb2be1a400bc520d18176c8d513bd0b82213))
+
 ## [2.8.0](https://github.com/groundsgg/service-player/compare/v2.7.2...v2.8.0) (2026-11-01)
 
 
