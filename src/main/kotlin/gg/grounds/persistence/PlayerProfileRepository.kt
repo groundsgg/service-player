@@ -3,6 +3,7 @@ package gg.grounds.persistence
 import gg.grounds.data.Fresh
 import gg.grounds.profile.PlayerProfile
 import jakarta.enterprise.context.ApplicationScoped
+import java.sql.ResultSet
 import java.util.UUID
 import javax.sql.DataSource
 
@@ -19,21 +20,7 @@ class PlayerProfileRepository(private val dataSource: DataSource) {
                 .use { statement ->
                     statement.setObject(1, player)
                     statement.executeQuery().use { rows ->
-                        if (rows.next())
-                            PlayerProfile(
-                                rows.getString(1),
-                                rows.getString(2),
-                                rows.getString(3),
-                                rows.getBoolean(4),
-                                rows.getArray(5).let { array ->
-                                    try {
-                                        (array.array as Array<*>).map { it.toString() }
-                                    } finally {
-                                        array.free()
-                                    }
-                                },
-                            )
-                        else PlayerProfile()
+                        if (rows.next()) readProfile(rows) else PlayerProfile()
                     }
                 }
         }
@@ -43,7 +30,7 @@ class PlayerProfileRepository(private val dataSource: DataSource) {
         player: UUID,
         profile: PlayerProfile,
         replaceFavourites: Boolean = true,
-    ): PlayerProfile {
+    ): PlayerProfile =
         dataSource.connection.use { connection ->
             connection
                 .prepareStatement(
@@ -54,6 +41,7 @@ class PlayerProfileRepository(private val dataSource: DataSource) {
                         favourite_mode = EXCLUDED.favourite_mode, show_favourite_mode = EXCLUDED.show_favourite_mode,
                         favourite_modes = CASE WHEN ? OR player_profiles.favourite_mode IS DISTINCT FROM EXCLUDED.favourite_mode
                             THEN EXCLUDED.favourite_modes ELSE player_profiles.favourite_modes END
+                    RETURNING bio, pronouns, favourite_mode, show_favourite_mode, favourite_modes
                     """
                         .trimIndent()
                 )
@@ -68,12 +56,28 @@ class PlayerProfileRepository(private val dataSource: DataSource) {
                     try {
                         statement.setArray(6, modes)
                         statement.setBoolean(7, replaceFavourites)
-                        statement.executeUpdate()
+                        statement.executeQuery().use { rows ->
+                            check(rows.next()) { "Profile write returned no row" }
+                            readProfile(rows)
+                        }
                     } finally {
                         modes.free()
                     }
                 }
         }
-        return read(player)
-    }
+
+    private fun readProfile(rows: ResultSet): PlayerProfile =
+        PlayerProfile(
+            rows.getString(1),
+            rows.getString(2),
+            rows.getString(3),
+            rows.getBoolean(4),
+            rows.getArray(5).let { array ->
+                try {
+                    (array.array as Array<*>).map { it.toString() }
+                } finally {
+                    array.free()
+                }
+            },
+        )
 }

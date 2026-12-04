@@ -1,14 +1,18 @@
 package gg.grounds.rest
 
+import gg.grounds.persistence.PlayerProfileRepository
 import gg.grounds.presence.PlayerPostgresTestResource
 import gg.grounds.presence.PlayerSessionPostgresTestProfile
+import gg.grounds.profile.PlayerProfile
 import io.quarkus.test.common.QuarkusTestResource
 import io.quarkus.test.junit.QuarkusTest
 import io.quarkus.test.junit.TestProfile
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import jakarta.inject.Inject
+import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
 import org.hamcrest.Matchers.equalTo
 import org.junit.jupiter.api.Test
@@ -96,6 +100,33 @@ class PlayerProfileResourceTest {
             .then()
             .statusCode(200)
         given().get(path(id)).then().statusCode(200).body("bio", equalTo("New player"))
+    }
+
+    @Test
+    fun `save returns its own persisted snapshot when a later writer replaces the profile`() {
+        val id = UUID.randomUUID()
+        val original = PlayerProfileRepository(dataSource)
+        val ownSave = PlayerProfile("My save", "they/them", "duel", true, listOf("duel", "getdown"))
+        val laterSave = PlayerProfile("Later change", "he/him", "bedwars", false, listOf("bedwars"))
+        val laterWriterRan = AtomicBoolean(false)
+        // Use the real database and run another writer as the first connection is returned.
+        val racedDataSource =
+            object : DataSource by dataSource {
+                override fun getConnection(): Connection {
+                    val connection = dataSource.connection
+                    return object : Connection by connection {
+                        override fun close() {
+                            connection.close()
+                            if (laterWriterRan.compareAndSet(false, true))
+                                original.save(id, laterSave)
+                        }
+                    }
+                }
+            }
+        val saved = PlayerProfileRepository(racedDataSource).save(id, ownSave)
+        org.junit.jupiter.api.Assertions.assertTrue(laterWriterRan.get())
+        org.junit.jupiter.api.Assertions.assertEquals(ownSave, saved)
+        org.junit.jupiter.api.Assertions.assertEquals(laterSave, original.read(id))
     }
 
     private fun path(id: UUID) = "/v1/players/$id/profile"
