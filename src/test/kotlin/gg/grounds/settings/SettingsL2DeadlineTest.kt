@@ -5,7 +5,7 @@ import gg.grounds.persistence.PlayerNameRepository.SettingRead
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.quarkus.redis.datasource.ReactiveRedisDataSource
 import io.smallrye.mutiny.Uni
-import io.vertx.mutiny.redis.client.Response
+import io.vertx.redis.client.Response
 import io.vertx.redis.client.impl.types.MultiType
 import io.vertx.redis.client.impl.types.SimpleStringType
 import java.time.Duration
@@ -102,7 +102,7 @@ class SettingsL2DeadlineTest {
         val fill = takeCommand()
 
         verifySlotSurvivesDeadline(first, fill) {
-            fill.complete(Response.newInstance(SimpleStringType.OK))
+            fill.complete(SimpleStringType.OK)
         }
     }
 
@@ -129,7 +129,7 @@ class SettingsL2DeadlineTest {
             assertEquals(1, jdbcRetries.get())
             assertFalse(transport.isDone)
         } finally {
-            transport.complete(Response.newInstance(SimpleStringType.OK))
+            transport.complete(SimpleStringType.OK)
             retryCache.stop()
         }
     }
@@ -197,7 +197,7 @@ class SettingsL2DeadlineTest {
         val reply = MultiType.create(2, false)
         reply.add(SimpleStringType.create("miss"))
         reply.add(SimpleStringType.create("fill-token"))
-        return Response.newInstance(reply)
+        return reply
     }
 
     private fun <T> CompletionStage<T>.await(): T = toCompletableFuture().get(5, SECONDS)

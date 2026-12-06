@@ -4,7 +4,7 @@ import io.quarkus.redis.datasource.ReactiveRedisDataSource
 import io.quarkus.runtime.Startup
 import io.smallrye.mutiny.Uni
 import io.smallrye.mutiny.infrastructure.Infrastructure
-import io.vertx.mutiny.redis.client.Response
+import io.vertx.redis.client.Response
 import jakarta.enterprise.context.ApplicationScoped
 import jakarta.enterprise.inject.Instance
 import jakarta.enterprise.inject.Produces

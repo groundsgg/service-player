@@ -1,8 +1,8 @@
 package gg.grounds.profile
 
-import com.fasterxml.jackson.databind.JsonNode
 import gg.grounds.rest.InvalidRequestException
 import org.eclipse.microprofile.openapi.annotations.media.Schema
+import tools.jackson.databind.JsonNode
 
 @Schema(name = "PlayerProfileDetails")
 data class PlayerProfile(
@@ -31,7 +31,7 @@ data class PlayerProfile(
             if (
                 body == null ||
                     !body.isObject ||
-                    body.fieldNames().asSequence().toSet() !in
+                    body.properties().map { it.key }.toSet() !in
                         setOf(fields, fields + "favouriteModes")
             )
                 throw InvalidRequestException(
@@ -61,12 +61,14 @@ data class PlayerProfile(
                     if (
                         !list.isArray ||
                             list.size() > 3 ||
-                            list.any { !it.isTextual || it.textValue() !in modes }
+                            list.iterator().asSequence().any {
+                                !it.isTextual || it.textValue() !in modes
+                            }
                     )
                         throw InvalidRequestException(
                             "favouriteModes must contain at most three known modes."
                         )
-                    val values = list.map { it.textValue() }
+                    val values = list.iterator().asSequence().map { it.textValue() }.toList()
                     if (
                         values.distinct().size != values.size ||
                             values.firstOrNull() != mode.textValue()

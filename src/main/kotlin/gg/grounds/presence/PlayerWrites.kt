@@ -1,6 +1,5 @@
 package gg.grounds.presence
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import gg.grounds.events.JetStreamPublisher
 import gg.grounds.events.PlayerEvents
 import gg.grounds.persistence.PlayerNameRepository
@@ -13,6 +12,7 @@ import java.time.Instant
 import java.util.UUID
 import org.eclipse.microprofile.config.inject.ConfigProperty
 import org.jboss.logging.Logger
+import tools.jackson.databind.ObjectMapper
 
 /**
  * The regional side of the writes nobody waits on: a player's name sighting, a server change and a

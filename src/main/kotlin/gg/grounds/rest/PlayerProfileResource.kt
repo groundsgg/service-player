@@ -1,6 +1,5 @@
 package gg.grounds.rest
 
-import com.fasterxml.jackson.databind.JsonNode
 import gg.grounds.persistence.PlayerProfileRepository
 import gg.grounds.profile.PlayerProfile
 import jakarta.ws.rs.Consumes
@@ -15,6 +14,7 @@ import java.sql.SQLException
 import java.util.UUID
 import org.eclipse.microprofile.openapi.annotations.security.SecurityRequirement
 import org.eclipse.microprofile.openapi.annotations.tags.Tag
+import tools.jackson.databind.JsonNode
 
 @Path("/v1/players/{playerId}/profile")
 @Produces(MediaType.APPLICATION_JSON)

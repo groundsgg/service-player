@@ -1,6 +1,5 @@
 package gg.grounds.rest
 
-import com.fasterxml.jackson.annotation.JsonInclude
 import gg.grounds.domain.PlayerSession
 import gg.grounds.persistence.PlayerSessionRepository
 import gg.grounds.presence.PresenceService
@@ -121,7 +120,6 @@ data class ActiveSessionResponse(
         nullable = true,
         description = "The exact connection UUID. Null for a legacy v1 session.",
     )
-    @get:JsonInclude(JsonInclude.Include.ALWAYS)
     val sessionId: UUID?,
 ) {
     companion object {
