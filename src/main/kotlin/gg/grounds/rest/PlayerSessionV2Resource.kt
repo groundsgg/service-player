@@ -26,6 +26,8 @@ import jakarta.ws.rs.core.Response
 import java.util.UUID
 import org.eclipse.microprofile.openapi.annotations.Operation
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter
+import org.eclipse.microprofile.openapi.annotations.responses.APIResponse
+import org.eclipse.microprofile.openapi.annotations.responses.APIResponseSchema
 import org.eclipse.microprofile.openapi.annotations.security.SecurityRequirement
 
 @Path("/v2/players")
@@ -42,6 +44,11 @@ class PlayerSessionV2Resource(
     @Consumes(MediaType.APPLICATION_JSON)
     @Blocking
     @Operation(summary = "Read active sessions for up to 512 player UUIDs in first-request order")
+    @SessionRead
+    @APIResponse(responseCode = "400", ref = "SessionReadInvalid")
+    @APIResponse(responseCode = "401", ref = "SessionReadUnauthenticated")
+    @APIResponse(responseCode = "503", ref = "SessionReadUnavailable")
+    @APIResponseSchema(value = ExactSessionLookupResponse::class, responseCode = "200")
     fun lookup(request: ExactSessionLookupRequest?): ExactSessionLookupResponse {
         val raw = request?.playerIds ?: throw InvalidRequestException("playerIds is required")
         if (raw.size > PresenceService.MAX_SESSION_LOOKUP_IDS) {
@@ -57,6 +64,12 @@ class PlayerSessionV2Resource(
     @Path("/{playerId}/session")
     @Blocking
     @Operation(summary = "Read the current session lease and routing for a player UUID")
+    @SessionRead
+    @APIResponse(responseCode = "400", ref = "SessionReadInvalid")
+    @APIResponse(responseCode = "401", ref = "SessionReadUnauthenticated")
+    @APIResponse(responseCode = "404", ref = "SessionReadMissing")
+    @APIResponse(responseCode = "503", ref = "SessionReadUnavailable")
+    @APIResponseSchema(value = ActiveSessionResponse::class, responseCode = "200")
     fun activeSession(@PathParam("playerId") playerId: String): ActiveSessionResponse =
         singleActiveSession(presence.activeSessions(setOf(requirePlayerId(playerId))))
 
@@ -68,6 +81,13 @@ class PlayerSessionV2Resource(
         description =
             "Returns 404 for no active lease, 409 for an ambiguous name, and 503 when the session store cannot establish the result.",
     )
+    @SessionRead
+    @APIResponse(responseCode = "400", ref = "SessionReadInvalid")
+    @APIResponse(responseCode = "401", ref = "SessionReadUnauthenticated")
+    @APIResponse(responseCode = "404", ref = "SessionReadMissing")
+    @APIResponse(responseCode = "409", ref = "SessionReadAmbiguous")
+    @APIResponse(responseCode = "503", ref = "SessionReadUnavailable")
+    @APIResponseSchema(value = ActiveSessionResponse::class, responseCode = "200")
     fun activeSessionByName(
         @Parameter(required = true) @QueryParam("name") name: String?
     ): ActiveSessionResponse {

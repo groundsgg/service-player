@@ -8,25 +8,36 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import com.sun.net.httpserver.HttpServer
+import gg.grounds.auth.WorkloadAuthenticator
 import gg.grounds.presence.PlayerPostgresTestResource
 import gg.grounds.time.TimeProvider
+import io.micrometer.core.instrument.MeterRegistry
+import io.quarkus.runtime.ExecutorRecorder
 import io.quarkus.test.InjectMock
 import io.quarkus.test.common.QuarkusTestResource
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager
+import io.quarkus.test.common.http.TestHTTPResource
 import io.quarkus.test.junit.QuarkusTest
 import io.quarkus.test.junit.QuarkusTestProfile
 import io.quarkus.test.junit.TestProfile
+import io.quarkus.test.junit.mockito.InjectSpy
 import io.restassured.RestAssured
 import io.restassured.config.HttpClientConfig
 import io.restassured.http.ContentType
 import io.restassured.response.Response
+import io.vertx.core.Context
 import jakarta.inject.Inject
 import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URI
 import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
 import java.util.Date
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
 import org.eclipse.microprofile.config.ConfigProvider
 import org.hamcrest.Matchers.equalTo
@@ -34,6 +45,8 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.whenever
 
 class SessionReadJwks : QuarkusTestResourceLifecycleManager {
@@ -68,7 +81,14 @@ class SessionReadJwks : QuarkusTestResourceLifecycleManager {
     override fun stop() = server.stop(0)
 }
 
-class SessionReadTestProfile : QuarkusTestProfile
+class SessionReadTestProfile : QuarkusTestProfile {
+    override fun getConfigOverrides() =
+        mapOf(
+            "grounds.player.session-reads.capacity" to "1",
+            "quarkus.thread-pool.core-threads" to "4",
+            "quarkus.thread-pool.max-threads" to "4",
+        )
+}
 
 @QuarkusTest
 @TestProfile(SessionReadTestProfile::class)
@@ -76,6 +96,9 @@ class SessionReadTestProfile : QuarkusTestProfile
 @QuarkusTestResource(SessionReadJwks::class, restrictToAnnotatedClass = true)
 class SessionReadIT {
     @Inject lateinit var db: DataSource
+    @Inject lateinit var metrics: MeterRegistry
+    @InjectSpy lateinit var auth: WorkloadAuthenticator
+    @TestHTTPResource lateinit var baseUri: URI
     private val token
         get() = ConfigProvider.getConfig().getValue("test.read-token", String::class.java)
 
@@ -85,6 +108,14 @@ class SessionReadIT {
     @BeforeEach
     fun freezeTime() {
         whenever(clock.now()).thenReturn(now)
+        doAnswer { invocation ->
+                check(!Context.isOnEventLoopThread()) {
+                    "Workload authentication is on the event loop"
+                }
+                invocation.callRealMethod()
+            }
+            .whenever(auth)
+            .authenticate(any())
     }
 
     @Test
@@ -291,6 +322,168 @@ class SessionReadIT {
                 .then()
                 .statusCode(401)
         }
+    }
+
+    @Test
+    fun `a disconnected running lookup stays charged and legacy mutations can still complete`() {
+        val row = seed()
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val first = AtomicBoolean(true)
+        whenever(clock.now()).thenAnswer {
+            check(!Context.isOnEventLoopThread())
+            if (first.getAndSet(false)) {
+                entered.countDown()
+                check(unblock.await(15, TimeUnit.SECONDS))
+            }
+            now
+        }
+        try {
+            socketRequest("GET", "/v2/players/${row.id}/session").use {
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+            }
+            for (read in
+                listOf({ single(row.id) }, { named(row.name) }, { batch(listOf(row.id)) })) {
+                val started = System.nanoTime()
+                read()
+                    .then()
+                    .statusCode(503)
+                    .header("Retry-After", "1")
+                    .contentType(ProblemDetails.PROBLEM_JSON)
+                    .body("code", equalTo("store_unavailable"))
+                assertTrue(Duration.ofNanos(System.nanoTime() - started) < Duration.ofSeconds(2))
+            }
+            val player = UUID.randomUUID()
+            val session = UUID.randomUUID()
+            call()
+                .body(mapOf("playerId" to player, "sessionId" to session))
+                .post("/v2/players/sessions")
+                .then()
+                .statusCode(201)
+            call()
+                .body(
+                    mapOf("sessions" to listOf(mapOf("playerId" to player, "sessionId" to session)))
+                )
+                .post("/v2/players/sessions/heartbeats")
+                .then()
+                .statusCode(200)
+        } finally {
+            unblock.countDown()
+        }
+        awaitAdmitted(0)
+        single(row.id).then().statusCode(200)
+    }
+
+    @Test
+    fun `disconnect during a blocked JDBC statement keeps the read budget until PostgreSQL releases it`() {
+        val row = seed()
+        single(row.id).then().statusCode(200)
+        db.connection.use { blocker ->
+            blocker.autoCommit = false
+            try {
+                blocker.createStatement().use { sql ->
+                    sql.execute("LOCK TABLE player_sessions IN ACCESS EXCLUSIVE MODE")
+                    socketRequest("GET", "/v2/players/${row.id}/session").use {
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                        while (
+                            !sql.executeQuery(
+                                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'player_sessions'::regclass AND NOT granted)"
+                                )
+                                .use { result ->
+                                    result.next()
+                                    result.getBoolean(1)
+                                }
+                        ) {
+                            check(System.nanoTime() < deadline) {
+                                "Session SELECT did not wait for the table lock"
+                            }
+                            Thread.sleep(5)
+                        }
+                    }
+                    batch(emptyList()).then().statusCode(503).header("Retry-After", "1")
+                }
+            } finally {
+                blocker.rollback()
+            }
+        }
+        awaitAdmitted(0)
+        single(row.id).then().statusCode(200)
+    }
+
+    @Test
+    fun `a disconnected read queued before worker start occupies its place until the queue drains`() {
+        val row = seed()
+        single(row.id).then().statusCode(200)
+        val occupied = CountDownLatch(4)
+        val unblock = CountDownLatch(1)
+        repeat(4) {
+            ExecutorRecorder.getCurrent().execute {
+                occupied.countDown()
+                unblock.await(15, TimeUnit.SECONDS)
+            }
+        }
+        try {
+            assertTrue(occupied.await(5, TimeUnit.SECONDS))
+            socketRequest("GET", "/v2/players/${row.id}/session").use { awaitAdmitted(1) }
+            batch(listOf(row.id)).then().statusCode(503).header("Retry-After", "1")
+        } finally {
+            unblock.countDown()
+        }
+        awaitAdmitted(0)
+        single(row.id).then().statusCode(200)
+    }
+
+    @Test
+    fun `an abandoned partial batch releases admission and authentication failures cannot leak it`() {
+        val row = seed()
+        socketRequest(
+                "POST",
+                "/v2/players/sessions/lookup",
+                "Content-Type: application/json\r\nContent-Length: 100\r\n",
+                "{",
+            )
+            .use {
+                awaitAdmitted(1)
+            }
+        awaitAdmitted(0)
+        RestAssured.given().get("/v2/players/${row.id}/session").then().statusCode(401)
+        RestAssured.given()
+            .header("Authorization", "Bearer forged")
+            .get("/v2/players/${row.id}/session")
+            .then()
+            .statusCode(401)
+        single(row.id).then().statusCode(200)
+    }
+
+    private fun socketRequest(
+        method: String,
+        path: String,
+        headers: String = "",
+        body: String = "",
+    ): Socket =
+        Socket(baseUri.host, baseUri.port).apply {
+            getOutputStream()
+                .write(
+                    ("$method $path HTTP/1.1\r\nHost: ${baseUri.host}:${baseUri.port}\r\n" +
+                            "Authorization: Bearer $token\r\n${headers}\r\n$body")
+                        .toByteArray(Charsets.US_ASCII)
+                )
+        }
+
+    private fun awaitAdmitted(expected: Int) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
+            if (
+                metrics.find("player.sessions.read.admitted").gauge()?.value() ==
+                    expected.toDouble()
+            )
+                return
+            Thread.sleep(5)
+        }
+        assertEquals(
+            expected.toDouble(),
+            metrics.find("player.sessions.read.admitted").gauge()?.value(),
+        )
     }
 
     private fun call() =
