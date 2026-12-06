@@ -37,6 +37,11 @@ class EndedSessionFence(private val nanoTime: () -> Long) {
         return sessions.keys.toList()
     }
 
+    fun contains(playerId: UUID, sessionId: UUID): Boolean {
+        val deadline = ended[playerId]?.get(sessionId) ?: return false
+        return nanoTime() - deadline <= 0
+    }
+
     fun sweep() {
         val now = nanoTime()
         ended.entries.removeIf { (_, sessions) ->

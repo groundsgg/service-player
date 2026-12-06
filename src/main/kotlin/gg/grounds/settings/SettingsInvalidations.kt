@@ -12,7 +12,7 @@ import org.jboss.logging.Logger
 /**
  * Carries settings writes to every runtime: `player.settings.changed.<playerId>`, plain NATS (not
  * stored — a runtime that misses one serves the old value until the TTL, which is the bound the
- * cache accepts anyway).
+ * cache accepts anyway). The subscription also detaches active loads when value caching is off.
  *
  * The subscription is (re)established by a regional tick rather than at startup, so a broker that
  * is not reachable when the pod starts only delays it.
@@ -42,7 +42,7 @@ constructor(
         skipExecutionIf = PlayerRole.RegionalOnly::class,
     )
     fun ensureSubscribed() {
-        if (!cache.enabled || dispatcher != null) return
+        if (dispatcher != null) return
         val connection = nats.connection() ?: return
         dispatcher =
             connection

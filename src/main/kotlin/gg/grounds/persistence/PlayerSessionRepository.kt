@@ -5,6 +5,8 @@ import gg.grounds.data.Fresh
 import gg.grounds.domain.PlayerSession
 import jakarta.enterprise.context.ApplicationScoped
 import jakarta.inject.Inject
+import java.sql.Connection
+import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Timestamp
@@ -370,6 +372,47 @@ class PlayerSessionRepository @Inject constructor(private val dataSource: DataSo
             false
         }
     }
+
+    @Fresh
+    fun findActiveSessions(playerIds: Set<UUID>, cutoff: Instant): List<PlayerSession> =
+        readActiveSessions(SELECT_ACTIVE_BY_IDS, cutoff) { connection, statement ->
+            statement.setArray(2, connection.createArrayOf("uuid", playerIds.toTypedArray()))
+        }
+
+    @Fresh
+    fun findActiveNameCandidates(name: String, cutoff: Instant, limit: Int): List<PlayerSession> =
+        readActiveSessions(SELECT_ACTIVE_BY_NAME, cutoff) { _, statement ->
+            statement.setString(2, name)
+            statement.setInt(3, limit)
+        }
+
+    /** One authoritative SELECT. The transaction-local deadline also covers table lock waits. */
+    private fun readActiveSessions(
+        sql: String,
+        cutoff: Instant,
+        bind: (Connection, PreparedStatement) -> Unit,
+    ): List<PlayerSession> =
+        dataSource.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                connection.createStatement().use {
+                    it.execute("SET LOCAL statement_timeout = '2s'")
+                }
+                val rows =
+                    connection.prepareStatement(sql).use { statement ->
+                        statement.setTimestamp(1, Timestamp.from(cutoff))
+                        bind(connection, statement)
+                        statement.executeQuery().use { result ->
+                            buildList { while (result.next()) add(mapSession(result)) }
+                        }
+                    }
+                connection.commit()
+                rows
+            } catch (failure: SQLException) {
+                connection.rollback()
+                throw failure
+            }
+        }
 
     @Fresh
     fun findByPlayerId(playerId: UUID): PlayerSession? {
@@ -803,6 +846,14 @@ class PlayerSessionRepository @Inject constructor(private val dataSource: DataSo
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (player_id) DO NOTHING
             """
+        private const val LIVE_SESSION_COLUMNS =
+            "player_id, connected_at, last_seen_at, player_name, proxy_id, server_name, region, session_id"
+        private const val SELECT_ACTIVE_BY_IDS =
+            "SELECT $LIVE_SESSION_COLUMNS FROM player_sessions WHERE last_seen_at >= ? AND player_id = ANY(?::uuid[])"
+        // Newest first: if a limited candidate expires during the read, older rows cannot replace
+        // it.
+        private const val SELECT_ACTIVE_BY_NAME =
+            "SELECT $LIVE_SESSION_COLUMNS FROM player_sessions WHERE last_seen_at >= ? AND lower(player_name) = lower(?) ORDER BY last_seen_at DESC LIMIT ?"
         private const val SELECT_BY_PLAYER =
             """
             SELECT player_id, connected_at, last_seen_at, player_name, proxy_id, server_name, region, session_id

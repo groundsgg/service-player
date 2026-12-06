@@ -7,16 +7,23 @@ import gg.grounds.support.ValkeyInfra
 import io.nats.client.Nats
 import io.quarkus.redis.datasource.RedisDataSource
 import io.quarkus.test.common.QuarkusTestResource
+import io.quarkus.test.common.http.TestHTTPResource
 import io.quarkus.test.junit.QuarkusTest
 import io.quarkus.test.junit.QuarkusTestProfile
 import io.quarkus.test.junit.TestProfile
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import jakarta.inject.Inject
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse.BodyHandlers
 import java.util.UUID
+import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 import org.hamcrest.Matchers.equalTo
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Test
 
 /**
@@ -36,6 +43,8 @@ class SettingsCacheIT {
                 "quarkus.flyway.migrate-at-start" to "true",
                 "grounds.player.settings-cache.enabled" to "true",
                 "grounds.player.settings-cache.valkey-timeout" to "2s",
+                "grounds.player.settings-cache.max-active-loads" to "1",
+                "grounds.player.settings-cache.max-pending-loads" to "0",
             )
     }
 
@@ -44,6 +53,10 @@ class SettingsCacheIT {
     @Inject lateinit var redis: RedisDataSource
 
     @Inject lateinit var invalidations: SettingsInvalidations
+
+    @Inject lateinit var settingsL2: SettingsL2
+
+    @TestHTTPResource lateinit var baseUri: URI
 
     @Test
     fun `a write through the API is read back at once, from the cache afterwards`() {
@@ -92,6 +105,90 @@ class SettingsCacheIT {
         val playerId = UUID.randomUUID()
         locale(playerId).body("locale", equalTo(null))
     }
+
+    @Test
+    fun `both preference endpoints return 503 when admission is full and recover afterwards`() {
+        val blockedPlayer = UUID.randomUUID()
+        val otherPlayer = UUID.randomUUID()
+        val request =
+            HttpRequest.newBuilder(baseUri.resolve("/v1/players/$blockedPlayer/locale"))
+                .GET()
+                .build()
+        HttpClient.newHttpClient().use { client ->
+            val pending =
+                dataSource.connection.use { connection ->
+                    connection.autoCommit = false
+                    try {
+                        connection.createStatement().use {
+                            it.execute("LOCK TABLE player_names IN ACCESS EXCLUSIVE MODE")
+                        }
+                        val pending = client.sendAsync(request, BodyHandlers.discarding())
+                        awaitTrue(::localeQueryIsBlocked)
+                        for (route in listOf("locale", "region")) {
+                            given()
+                                .get("/v1/players/$otherPlayer/$route")
+                                .then()
+                                .statusCode(503)
+                                .contentType("application/problem+json")
+                                .body("code", equalTo("settings_overloaded"))
+                        }
+                        pending
+                    } finally {
+                        connection.rollback()
+                    }
+                }
+            assertEquals(200, pending.get(5, SECONDS).statusCode())
+        }
+        locale(otherPlayer).body("locale", equalTo(null))
+        region(otherPlayer).body("region", equalTo(null))
+    }
+
+    @Test
+    fun `Valkey refuses an old fill after another runtime deletes the fill token`() {
+        val key = PlayerSettingsCache.key(Setting.LOCALE, UUID.randomUUID())
+        val old =
+            assertInstanceOf(
+                SettingsL2.Read.Miss::class.java,
+                settingsL2.get(key).answer.toCompletableFuture().get(5, SECONDS),
+            )
+        settingsL2.delete(key).toCompletableFuture().get(5, SECONDS)
+        val fresh =
+            assertInstanceOf(
+                SettingsL2.Read.Miss::class.java,
+                settingsL2.get(key).answer.toCompletableFuture().get(5, SECONDS),
+            )
+        settingsL2
+            .put(key, "new", checkNotNull(fresh.fillToken))
+            .answer
+            .toCompletableFuture()
+            .get(5, SECONDS)
+        settingsL2
+            .put(key, "old", checkNotNull(old.fillToken))
+            .answer
+            .toCompletableFuture()
+            .get(5, SECONDS)
+        assertEquals("new", redis.value(String::class.java).get(key))
+    }
+
+    private fun localeQueryIsBlocked(): Boolean =
+        dataSource.connection.use { connection ->
+            connection.createStatement().use { statement ->
+                statement
+                    .executeQuery(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT locale%player_names%'
+                        )
+                        """
+                            .trimIndent()
+                    )
+                    .use { result ->
+                        result.next()
+                        result.getBoolean(1)
+                    }
+            }
+        }
 
     private fun locale(playerId: UUID) =
         given().get("/v1/players/$playerId/locale").then().statusCode(200)

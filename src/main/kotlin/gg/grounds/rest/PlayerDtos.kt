@@ -1,10 +1,12 @@
 package gg.grounds.rest
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import gg.grounds.domain.PlayerSession
 import gg.grounds.persistence.PlayerSessionRepository
 import gg.grounds.presence.PresenceService
 import io.quarkus.runtime.annotations.RegisterForReflection
 import java.time.Instant
+import java.util.UUID
 import org.eclipse.microprofile.openapi.annotations.media.Schema
 
 @Schema(
@@ -92,6 +94,49 @@ data class HeartbeatRequest(
     @get:Schema(description = "Player UUIDs. One malformed id rejects the whole batch.")
     val playerIds: List<String> = emptyList()
 )
+
+data class ExactSessionLookupRequest(
+    @get:Schema(
+        required = true,
+        nullable = false,
+        maxItems = PresenceService.MAX_SESSION_LOOKUP_IDS,
+        description = "Profile UUIDs. Duplicates count towards the request limit.",
+    )
+    val playerIds: List<String?>?
+)
+
+@RegisterForReflection
+data class ExactSessionLookupResponse(val sessions: List<ActiveSessionResponse>)
+
+@RegisterForReflection
+data class ActiveSessionResponse(
+    val playerId: UUID,
+    val playerName: String?,
+    val proxyId: String?,
+    val serverName: String?,
+    val region: String?,
+    val connectedAt: Instant,
+    @get:Schema(
+        required = true,
+        nullable = true,
+        description = "The exact connection UUID. Null for a legacy v1 session.",
+    )
+    @get:JsonInclude(JsonInclude.Include.ALWAYS)
+    val sessionId: UUID?,
+) {
+    companion object {
+        fun from(session: PlayerSession) =
+            ActiveSessionResponse(
+                session.playerId,
+                session.playerName,
+                session.proxyId,
+                session.serverName,
+                session.region,
+                session.connectedAt,
+                session.sessionId,
+            )
+    }
+}
 
 @Schema(name = "ExactSessionClaimRequest", description = "Claim a connection-owned player session.")
 data class ExactSessionClaimRequest(
