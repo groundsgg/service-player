@@ -24,35 +24,43 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.kotlin.anyVararg
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 
 class SettingsL2DeadlineTest {
     private val deadlines = ControlledDeadlines()
     private val redis = mock<ReactiveRedisDataSource>()
     private val commands = LinkedBlockingQueue<CompletableFuture<Response>>()
-    private val l2 =
+    private val l2 = newL2(Duration.ofMillis(100))
+    private val cache = newCache(l2, maxActiveLoads = 1, maxPendingLoads = 1)
+
+    private fun newL2(timeout: Duration) =
         ValkeySettingsL2(
             redis,
             Duration.ofMinutes(30),
-            Duration.ofMillis(100),
+            timeout,
             nanoTime = { 0 },
             deadlineExecutor = deadlines,
         )
-    private val cache =
+
+    private fun newCache(l2: SettingsL2, maxActiveLoads: Int, maxPendingLoads: Int) =
         PlayerSettingsCache(
             true,
             Duration.ofMinutes(30),
             100,
             l2,
             SimpleMeterRegistry(),
-            maxActiveLoads = 1,
-            maxPendingLoads = 1,
+            maxActiveLoads = maxActiveLoads,
+            maxPendingLoads = maxPendingLoads,
         )
 
     @BeforeEach
@@ -96,6 +104,61 @@ class SettingsL2DeadlineTest {
         verifySlotSurvivesDeadline(first, fill) {
             fill.complete(Response.newInstance(SimpleStringType.OK))
         }
+    }
+
+    @Test
+    fun `a failed fallback can retry the same key before its Valkey command settles`() {
+        val retryCache = newCache(l2, maxActiveLoads = 2, maxPendingLoads = 0)
+        val playerId = UUID.randomUUID()
+        val jdbcRetries = AtomicInteger()
+        val first = retryCache.get(Setting.LOCALE, playerId) { SettingRead.Failed }
+        val transport = takeCommand()
+        try {
+            val coalesced =
+                retryCache.get(Setting.LOCALE, playerId) { error("Duplicate JDBC read") }
+            deadlines.expireNext()
+            assertNull(first.await())
+            assertNull(coalesced.await())
+
+            val retry =
+                retryCache.get(Setting.LOCALE, playerId) {
+                    jdbcRetries.incrementAndGet()
+                    SettingRead.Value("fr")
+                }
+            assertEquals("fr", retry.await())
+            assertEquals(1, jdbcRetries.get())
+            assertFalse(transport.isDone)
+        } finally {
+            transport.complete(Response.newInstance(SimpleStringType.OK))
+            retryCache.stop()
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = [0, -1])
+    fun `invalid timeout configuration sends no Valkey command`(timeoutMillis: Long) {
+        val failure =
+            assertThrows(IllegalArgumentException::class.java) {
+                newL2(Duration.ofMillis(timeoutMillis))
+            }
+        assertEquals(
+            "grounds.player.settings-cache.valkey-timeout must be greater than zero",
+            failure.message,
+        )
+        verifyNoInteractions(redis)
+    }
+
+    @Test
+    fun `a timeout outside the scheduler range sends no Valkey command`() {
+        val failure =
+            assertThrows(IllegalArgumentException::class.java) {
+                newL2(Duration.ofSeconds(Long.MAX_VALUE))
+            }
+        assertEquals(
+            "grounds.player.settings-cache.valkey-timeout exceeds the scheduler's millisecond range",
+            failure.message,
+        )
+        verifyNoInteractions(redis)
     }
 
     private fun verifySlotSurvivesDeadline(

@@ -1,6 +1,7 @@
 package gg.grounds.settings
 
 import io.quarkus.redis.datasource.ReactiveRedisDataSource
+import io.quarkus.runtime.Startup
 import io.smallrye.mutiny.Uni
 import io.smallrye.mutiny.infrastructure.Infrastructure
 import io.vertx.mutiny.redis.client.Response
@@ -67,6 +68,21 @@ class ValkeySettingsL2(
 ) : SettingsL2 {
     private val pause = AtomicReference<Pause?>()
     private val ttlMillis = ttl.toMillis().toString()
+
+    init {
+        require(!timeout.isZero && !timeout.isNegative) {
+            "grounds.player.settings-cache.valkey-timeout must be greater than zero"
+        }
+        // Mutiny converts the configured duration to milliseconds when it starts the timer.
+        try {
+            timeout.toMillis()
+        } catch (error: ArithmeticException) {
+            throw IllegalArgumentException(
+                "grounds.player.settings-cache.valkey-timeout exceeds the scheduler's millisecond range",
+                error,
+            )
+        }
+    }
 
     override fun get(key: String): SettingsL2.Operation<SettingsL2.Read> {
         if (isOpen()) return SettingsL2.Operation(completedFuture(SettingsL2.Read.Miss()))
@@ -202,6 +218,7 @@ constructor(
 ) {
     @Produces
     @ApplicationScoped
+    @Startup
     fun settingsL2(): SettingsL2 =
         if (enabled && valkeyUrl.isPresent) ValkeySettingsL2(redis.get(), ttl, timeout)
         else DisabledSettingsL2

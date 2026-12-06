@@ -120,16 +120,16 @@ constructor(
                 CompletableFuture.failedFuture(error)
             }
         read.whenComplete { value, error ->
-            job.transportCompletion.whenComplete { _, _ -> retire(job) }
+            synchronized(lock) { loads.remove(job.key, job) }
+            job.transportCompletion.whenComplete { _, _ -> retire() }
             if (error == null) job.result.complete(value)
             else job.result.completeExceptionally(error)
         }
     }
 
-    private fun retire(job: Load) {
+    private fun retire() {
         val next =
             synchronized(lock) {
-                loads.remove(job.key, job)
                 pending.removeFirstOrNull().also { if (it == null) active-- }
             }
         if (next != null) start(next)
