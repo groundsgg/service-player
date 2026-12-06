@@ -7,8 +7,6 @@ import io.quarkus.scheduler.Scheduled
 import jakarta.enterprise.context.ApplicationScoped
 import jakarta.inject.Inject
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import org.jboss.logging.Logger
 
 /**
@@ -27,8 +25,6 @@ constructor(
     private val cache: PlayerSettingsCache,
 ) {
     @Volatile private var dispatcher: Dispatcher? = null
-    private val processedEpochs = ConcurrentHashMap<UUID, Long>()
-    private val processedMonitor = Object()
 
     fun publish(playerId: UUID, force: Boolean = false) {
         if (!force && !cache.enabled) return
@@ -59,30 +55,7 @@ constructor(
         val playerId =
             runCatching { UUID.fromString(subject.removePrefix(SUBJECT_PREFIX)) }.getOrNull()
                 ?: return
-        cache.invalidate(playerId).whenComplete { _, _ ->
-            synchronized(processedMonitor) {
-                processedEpochs.merge(playerId, 1L, Long::plus)
-                processedMonitor.notifyAll()
-            }
-        }
-    }
-
-    internal fun processedEpoch(playerId: UUID): Long = processedEpochs[playerId] ?: 0L
-
-    internal fun awaitProcessed(
-        playerId: UUID,
-        previousEpoch: Long,
-        timeoutSeconds: Long,
-    ): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
-        synchronized(processedMonitor) {
-            while ((processedEpochs[playerId] ?: 0L) <= previousEpoch) {
-                val remaining = deadline - System.nanoTime()
-                if (remaining <= 0) return false
-                TimeUnit.NANOSECONDS.timedWait(processedMonitor, remaining)
-            }
-            return true
-        }
+        cache.invalidate(playerId)
     }
 
     companion object {

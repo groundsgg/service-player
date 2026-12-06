@@ -162,7 +162,7 @@ constructor(
     private fun isCurrent(job: Load): Boolean = loads[job.key] === job
 
     /** Drops both settings and fences any old loads from filling either level. */
-    fun invalidate(playerId: UUID): CompletionStage<Unit> {
+    fun invalidate(playerId: UUID) {
         val keys = Setting.entries.map { key(it, playerId) }
         synchronized(lock) {
             l1.invalidateAll(keys)
@@ -170,16 +170,15 @@ constructor(
             if (enabled) invalidating.merge(playerId, 1, Int::plus)
         }
         if (enabled) {
-            return l2.delete(*keys.toTypedArray()).handle { _, _ ->
+            l2.delete(*keys.toTypedArray()).whenComplete { _, _ ->
                 synchronized(lock) {
                     invalidating.computeIfPresent(playerId) { _, count ->
                         (count - 1).takeIf { it > 0 }
                     }
                 }
-                Unit
             }
+            return
         }
-        return CompletableFuture.completedFuture(Unit)
     }
 
     private fun count(setting: Setting, result: String) {
