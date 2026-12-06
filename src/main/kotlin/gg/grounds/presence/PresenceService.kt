@@ -21,6 +21,8 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CompletableFuture.completedFuture
+import java.util.concurrent.CompletionStage
 import kotlin.math.min
 import org.eclipse.microprofile.config.inject.ConfigProperty
 import org.jboss.logging.Logger
@@ -443,11 +445,10 @@ constructor(
      *
      * Null is a normal answer — the player has never chosen one, and the caller falls back to the
      * client's announced locale. A read failure resolves to null too: a language preference is not
-     * worth failing a join over, so unlike the counts this does not throw.
+     * worth failing a join over. A full admission budget fails the read explicitly.
      */
-    fun getLocale(playerId: String?): String? {
-        val id = parsePlayerId(playerId) ?: return null
-        if (!settingsCache.enabled) return nameRepository.getLocale(id)
+    fun getLocale(playerId: String?): CompletionStage<String?> {
+        val id = parsePlayerId(playerId) ?: return completedFuture(null)
         return settingsCache.get(Setting.LOCALE, id) {
             nameRepository.readSetting(id, Setting.LOCALE)
         }
@@ -469,9 +470,8 @@ constructor(
      * A player's preferred region code. Null when none is set; a read failure resolves to null too,
      * like [getLocale].
      */
-    fun getPreferredRegion(playerId: String?): String? {
-        val id = parsePlayerId(playerId) ?: return null
-        if (!settingsCache.enabled) return nameRepository.getPreferredRegion(id)
+    fun getPreferredRegion(playerId: String?): CompletionStage<String?> {
+        val id = parsePlayerId(playerId) ?: return completedFuture(null)
         return settingsCache.get(Setting.REGION, id) {
             nameRepository.readSetting(id, Setting.REGION)
         }
@@ -491,7 +491,7 @@ constructor(
 
     /** After a stored settings write: this runtime's caches now, every other one over NATS. */
     private fun settingsChanged(playerId: UUID) {
-        if (settingsCache.enabled) settingsCache.invalidate(playerId)
+        settingsCache.invalidate(playerId)
         settingsInvalidations.publish(playerId, force = true)
     }
 
