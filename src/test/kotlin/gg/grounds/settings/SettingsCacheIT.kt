@@ -149,20 +149,22 @@ class SettingsCacheIT {
         val old =
             assertInstanceOf(
                 SettingsL2.Read.Miss::class.java,
-                settingsL2.get(key).toCompletableFuture().get(5, SECONDS),
+                settingsL2.get(key).answer.toCompletableFuture().get(5, SECONDS),
             )
         settingsL2.delete(key).toCompletableFuture().get(5, SECONDS)
         val fresh =
             assertInstanceOf(
                 SettingsL2.Read.Miss::class.java,
-                settingsL2.get(key).toCompletableFuture().get(5, SECONDS),
+                settingsL2.get(key).answer.toCompletableFuture().get(5, SECONDS),
             )
         settingsL2
             .put(key, "new", checkNotNull(fresh.fillToken))
+            .answer
             .toCompletableFuture()
             .get(5, SECONDS)
         settingsL2
             .put(key, "old", checkNotNull(old.fillToken))
+            .answer
             .toCompletableFuture()
             .get(5, SECONDS)
         assertEquals("new", redis.value(String::class.java).get(key))

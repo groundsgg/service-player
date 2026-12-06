@@ -21,7 +21,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty
 /**
  * A player's locale and preferred region, cached in this process (L1) and the region's Valkey (L2).
  * A miss shares one load per setting/player and generation, including when caching is disabled. The
- * budget covers the whole load, from the first Valkey lookup through any cache fill.
+ * budget covers each load until its Valkey commands and JDBC read have completed.
  */
 @ApplicationScoped
 class PlayerSettingsCache
@@ -104,7 +104,7 @@ constructor(
         val read =
             try {
                 val cached =
-                    if (readL2) l2.get(job.key)
+                    if (readL2) job.track(l2.get(job.key))
                     else CompletableFuture.completedFuture(SettingsL2.Read.Miss())
                 cached.thenCompose { result ->
                     when (result) {
@@ -120,15 +120,19 @@ constructor(
                 CompletableFuture.failedFuture(error)
             }
         read.whenComplete { value, error ->
-            val next =
-                synchronized(lock) {
-                    loads.remove(job.key, job)
-                    pending.removeFirstOrNull().also { if (it == null) active-- }
-                }
-            if (next != null) start(next)
+            job.transportCompletion.whenComplete { _, _ -> retire(job) }
             if (error == null) job.result.complete(value)
             else job.result.completeExceptionally(error)
         }
+    }
+
+    private fun retire(job: Load) {
+        val next =
+            synchronized(lock) {
+                loads.remove(job.key, job)
+                pending.removeFirstOrNull().also { if (it == null) active-- }
+            }
+        if (next != null) start(next)
     }
 
     private fun loadAuthoritative(job: Load, fillToken: String?): CompletionStage<String?> =
@@ -138,7 +142,7 @@ constructor(
                     val filled = fillLocal(job, read.value)
                     count(job.setting, "db")
                     if (filled && fillToken != null)
-                        l2.put(job.key, read.value, fillToken).thenApply { read.value }
+                        job.track(l2.put(job.key, read.value, fillToken)).thenApply { read.value }
                     else CompletableFuture.completedFuture(read.value)
                 }
                 SettingRead.Failed -> {
@@ -194,6 +198,18 @@ constructor(
         val load: () -> SettingRead,
     ) {
         val result = CompletableFuture<String?>()
+        var transportCompletion: CompletableFuture<Void> = CompletableFuture.completedFuture(null)
+            private set
+
+        // Lookup and optional fill are registered in order before the response pipeline completes.
+        fun <T> track(operation: SettingsL2.Operation<T>): CompletionStage<T> {
+            transportCompletion =
+                CompletableFuture.allOf(
+                    transportCompletion,
+                    operation.transportCompletion.toCompletableFuture(),
+                )
+            return operation.answer
+        }
     }
 
     class OverloadedException : RuntimeException("Player settings are temporarily unavailable.")

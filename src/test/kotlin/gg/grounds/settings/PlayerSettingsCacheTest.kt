@@ -32,22 +32,28 @@ class PlayerSettingsCacheTest {
         var beforeDelete: () -> CompletionStage<Unit> = { completedFuture(Unit) }
 
         @Synchronized
-        override fun get(key: String): CompletionStage<SettingsL2.Read> {
+        override fun get(key: String): SettingsL2.Operation<SettingsL2.Read> {
             gets.incrementAndGet()
-            return completedFuture(
+            val cached =
                 values[key]?.let { SettingsL2.Read.Hit(it.ifEmpty { null }) }
                     ?: SettingsL2.Read.Miss(
                         tokens.computeIfAbsent(key) { UUID.randomUUID().toString() }
                     )
-            )
+            return SettingsL2.Operation(completedFuture(cached))
         }
 
-        override fun put(key: String, value: String?, fillToken: String): CompletionStage<Void> =
-            beforePut().thenAccept {
-                synchronized(this) {
-                    if (tokens.remove(key, fillToken)) values[key] = value ?: ""
+        override fun put(
+            key: String,
+            value: String?,
+            fillToken: String,
+        ): SettingsL2.Operation<Void> =
+            SettingsL2.Operation(
+                beforePut().thenAccept {
+                    synchronized(this) {
+                        if (tokens.remove(key, fillToken)) values[key] = value ?: ""
+                    }
                 }
-            }
+            )
 
         override fun delete(vararg keys: String): CompletionStage<Void> =
             beforeDelete().thenAccept {

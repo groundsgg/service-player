@@ -2,6 +2,7 @@ package gg.grounds.settings
 
 import io.quarkus.redis.datasource.ReactiveRedisDataSource
 import io.smallrye.mutiny.Uni
+import io.smallrye.mutiny.infrastructure.Infrastructure
 import io.vertx.mutiny.redis.client.Response
 import jakarta.enterprise.context.ApplicationScoped
 import jakarta.enterprise.inject.Instance
@@ -12,6 +13,7 @@ import java.util.Optional
 import java.util.UUID
 import java.util.concurrent.CompletableFuture.completedFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicReference
 import org.eclipse.microprofile.config.inject.ConfigProperty
 import org.jboss.logging.Logger
@@ -28,19 +30,25 @@ interface SettingsL2 {
         data class Miss(val fillToken: String? = null) : Read
     }
 
-    fun get(key: String): CompletionStage<Read>
+    /** The optional answer can finish before the client reports the command's completion. */
+    class Operation<T>(
+        val answer: CompletionStage<T>,
+        val transportCompletion: CompletionStage<*> = answer,
+    )
 
-    fun put(key: String, value: String?, fillToken: String): CompletionStage<Void>
+    fun get(key: String): Operation<Read>
+
+    fun put(key: String, value: String?, fillToken: String): Operation<Void>
 
     fun delete(vararg keys: String): CompletionStage<Void>
 }
 
 object DisabledSettingsL2 : SettingsL2 {
-    override fun get(key: String): CompletionStage<SettingsL2.Read> =
-        completedFuture(SettingsL2.Read.Miss())
+    override fun get(key: String): SettingsL2.Operation<SettingsL2.Read> =
+        SettingsL2.Operation(completedFuture(SettingsL2.Read.Miss()))
 
-    override fun put(key: String, value: String?, fillToken: String): CompletionStage<Void> =
-        completedFuture(null)
+    override fun put(key: String, value: String?, fillToken: String): SettingsL2.Operation<Void> =
+        SettingsL2.Operation(completedFuture<Void>(null))
 
     override fun delete(vararg keys: String): CompletionStage<Void> = completedFuture(null)
 }
@@ -55,13 +63,15 @@ class ValkeySettingsL2(
     ttl: Duration,
     private val timeout: Duration,
     private val nanoTime: () -> Long = System::nanoTime,
+    private val deadlineExecutor: ScheduledExecutorService = Infrastructure.getDefaultWorkerPool(),
 ) : SettingsL2 {
     private val pause = AtomicReference<Pause?>()
     private val ttlMillis = ttl.toMillis().toString()
 
-    override fun get(key: String): CompletionStage<SettingsL2.Read> {
-        if (isOpen()) return completedFuture(SettingsL2.Read.Miss())
-        return command(
+    override fun get(key: String): SettingsL2.Operation<SettingsL2.Read> {
+        if (isOpen()) return SettingsL2.Operation(completedFuture(SettingsL2.Read.Miss()))
+        val lookup =
+            loadCommand(
                 "get",
                 "EVAL",
                 READ_OR_CREATE_TOKEN,
@@ -71,31 +81,60 @@ class ValkeySettingsL2(
                 UUID.randomUUID().toString(),
                 ttlMillis,
             )
-            .map<SettingsL2.Read> { reply ->
+        val answer =
+            lookup.answer.thenApply<SettingsL2.Read> { reply ->
                 when (reply?.get(0)?.toString()) {
                     "hit" -> SettingsL2.Read.Hit(reply.get(1).toString().ifEmpty { null })
                     "miss" -> SettingsL2.Read.Miss(reply.get(1).toString())
                     else -> SettingsL2.Read.Miss()
                 }
             }
-            .subscribeAsCompletionStage()
+        return SettingsL2.Operation(answer, lookup.transportCompletion)
     }
 
-    override fun put(key: String, value: String?, fillToken: String): CompletionStage<Void> =
-        command("put", "EVAL", FILL, "2", key, tokenKey(key), fillToken, ttlMillis, value ?: "")
-            .replaceWithVoid()
-            .subscribeAsCompletionStage()
+    override fun put(key: String, value: String?, fillToken: String): SettingsL2.Operation<Void> {
+        val fill =
+            loadCommand(
+                "put",
+                "EVAL",
+                FILL,
+                "2",
+                key,
+                tokenKey(key),
+                fillToken,
+                ttlMillis,
+                value ?: "",
+            )
+        return SettingsL2.Operation(fill.answer.thenAccept {}, fill.transportCompletion)
+    }
 
     override fun delete(vararg keys: String): CompletionStage<Void> =
-        command("delete", "DEL", *keys, *keys.map(::tokenKey).toTypedArray())
+        withDeadline("delete", send("DEL", *keys, *keys.map(::tokenKey).toTypedArray()))
             .replaceWithVoid()
             .subscribeAsCompletionStage()
 
-    private fun command(operation: String, command: String, vararg args: String): Uni<Response> =
-        Uni.createFrom()
-            .deferred { redis.execute(command, *args) }
+    private fun loadCommand(
+        operation: String,
+        command: String,
+        vararg args: String,
+    ): SettingsL2.Operation<Response?> {
+        val transport = send(command, *args).subscribeAsCompletionStage()
+        // A caller deadline can cancel its copy without canceling the subscription that observes
+        // the driver reply or failure for this already-started command.
+        val response =
+            withDeadline(operation, Uni.createFrom().completionStage { transport.copy() })
+                .subscribeAsCompletionStage()
+        return SettingsL2.Operation(response, transport)
+    }
+
+    private fun send(command: String, vararg args: String): Uni<Response?> =
+        Uni.createFrom().deferred { redis.execute(command, *args) }
+
+    private fun <T> withDeadline(operation: String, request: Uni<T>): Uni<T> =
+        request
             .ifNoItem()
             .after(timeout)
+            .on(deadlineExecutor)
             .fail()
             .onFailure()
             .invoke { _ -> trip(operation) }
