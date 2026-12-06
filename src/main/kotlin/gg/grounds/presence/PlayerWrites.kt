@@ -48,6 +48,9 @@ constructor(
     fun endedSessions(playerId: UUID): List<UUID> =
         if (asyncLogout) fence.endedSessions(playerId) else emptyList()
 
+    fun isEnded(playerId: UUID, sessionId: UUID?): Boolean =
+        asyncLogout && sessionId != null && fence.contains(playerId, sessionId)
+
     fun nameSeen(playerId: UUID, sessionId: UUID, playerName: String, seenAt: Instant) {
         val at = PlayerEvents.stamp(seenAt)
         val queued =

@@ -1,6 +1,7 @@
 package gg.grounds.rest
 
 import gg.grounds.presence.PresenceService
+import gg.grounds.settings.PlayerSettingsCache
 import jakarta.ws.rs.core.Response
 import jakarta.ws.rs.ext.ExceptionMapper
 import jakarta.ws.rs.ext.Provider
@@ -41,6 +42,22 @@ class InvalidRequestMapper : ExceptionMapper<InvalidRequestException> {
                     status = Response.Status.BAD_REQUEST.statusCode,
                     detail = exception.message,
                     code = "invalid_request",
+                )
+            )
+            .build()
+}
+
+@Provider
+class SettingsOverloadedMapper : ExceptionMapper<PlayerSettingsCache.OverloadedException> {
+    override fun toResponse(exception: PlayerSettingsCache.OverloadedException): Response =
+        Response.status(Response.Status.SERVICE_UNAVAILABLE)
+            .type(ProblemDetails.PROBLEM_JSON)
+            .entity(
+                ProblemDetails(
+                    title = "Service unavailable",
+                    status = 503,
+                    detail = exception.message,
+                    code = "settings_overloaded",
                 )
             )
             .build()

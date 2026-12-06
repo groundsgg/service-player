@@ -13,14 +13,18 @@ import gg.grounds.persistence.PlayerSessionRepository.ServerPlayerCount
 import gg.grounds.persistence.TransferAdmissionRepository
 import gg.grounds.settings.PlayerSettingsCache
 import gg.grounds.settings.SettingsInvalidations
+import gg.grounds.time.TimeProvider
 import jakarta.enterprise.context.ApplicationScoped
 import jakarta.inject.Inject
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CompletableFuture.completedFuture
+import java.util.concurrent.CompletionStage
 import kotlin.math.min
 import org.eclipse.microprofile.config.inject.ConfigProperty
 import org.jboss.logging.Logger
@@ -44,6 +48,7 @@ constructor(
     private val repository: PlayerSessionRepository,
     private val nameRepository: PlayerNameRepository,
     private val writes: PlayerWrites,
+    private val clock: TimeProvider,
     private val settingsCache: PlayerSettingsCache,
     private val settingsInvalidations: SettingsInvalidations,
 ) {
@@ -349,6 +354,51 @@ constructor(
     fun findSession(playerId: String?): PlayerSession? =
         parsePlayerId(playerId)?.let(repository::findByPlayerId)
 
+    fun activeSessions(playerIds: Set<UUID>): List<PlayerSession> {
+        if (playerIds.isEmpty()) return emptyList()
+        require(playerIds.size <= MAX_SESSION_LOOKUP_IDS)
+        val rows = activeRead("ids") { cutoff -> repository.findActiveSessions(playerIds, cutoff) }
+        val byId = liveRows(rows).associateBy { it.playerId }
+        return playerIds.mapNotNull(byId::get)
+    }
+
+    fun activeSessionsByName(name: String): List<PlayerSession> {
+        // With queued logouts a live third candidate can follow two locally fenced rows.
+        val limit = if (writes.asyncLogout) MAX_SESSION_LOOKUP_IDS + 1 else 2
+        val rows =
+            activeRead("name") { cutoff ->
+                repository.findActiveNameCandidates(name, cutoff, limit)
+            }
+        val live = liveRows(rows).take(2).toList()
+        if (rows.size > MAX_SESSION_LOOKUP_IDS && live.size < 2) {
+            throw PresenceUnavailableException("Unable to resolve the active session name.")
+        }
+        return live
+    }
+
+    /** A pool or table-lock wait can outlast the remaining lease. */
+    private fun liveRows(rows: List<PlayerSession>): Sequence<PlayerSession> {
+        val cutoff = clock.now().minus(sessionTtl)
+        return rows.asSequence().filter {
+            !it.lastSeenAt.isBefore(cutoff) && !writes.isEnded(it.playerId, it.sessionId)
+        }
+    }
+
+    private fun activeRead(
+        operation: String,
+        read: (Instant) -> List<PlayerSession>,
+    ): List<PlayerSession> =
+        try {
+            read(clock.now().minus(sessionTtl))
+        } catch (failure: SQLException) {
+            LOG.errorf(
+                "Active player session read failed (operation=%s, sqlState=%s)",
+                operation,
+                failure.sqlState,
+            )
+            throw PresenceUnavailableException("Unable to read active player sessions.")
+        }
+
     /**
      * Name to session — the lookup behind `/msg <name>` and `/party invite <name>` when the target
      * is on another proxy. Case-insensitive: Minecraft names are unique, their casing is not.
@@ -443,11 +493,10 @@ constructor(
      *
      * Null is a normal answer — the player has never chosen one, and the caller falls back to the
      * client's announced locale. A read failure resolves to null too: a language preference is not
-     * worth failing a join over, so unlike the counts this does not throw.
+     * worth failing a join over. A full admission budget fails the read explicitly.
      */
-    fun getLocale(playerId: String?): String? {
-        val id = parsePlayerId(playerId) ?: return null
-        if (!settingsCache.enabled) return nameRepository.getLocale(id)
+    fun getLocale(playerId: String?): CompletionStage<String?> {
+        val id = parsePlayerId(playerId) ?: return completedFuture(null)
         return settingsCache.get(Setting.LOCALE, id) {
             nameRepository.readSetting(id, Setting.LOCALE)
         }
@@ -469,9 +518,8 @@ constructor(
      * A player's preferred region code. Null when none is set; a read failure resolves to null too,
      * like [getLocale].
      */
-    fun getPreferredRegion(playerId: String?): String? {
-        val id = parsePlayerId(playerId) ?: return null
-        if (!settingsCache.enabled) return nameRepository.getPreferredRegion(id)
+    fun getPreferredRegion(playerId: String?): CompletionStage<String?> {
+        val id = parsePlayerId(playerId) ?: return completedFuture(null)
         return settingsCache.get(Setting.REGION, id) {
             nameRepository.readSetting(id, Setting.REGION)
         }
@@ -491,7 +539,7 @@ constructor(
 
     /** After a stored settings write: this runtime's caches now, every other one over NATS. */
     private fun settingsChanged(playerId: UUID) {
-        if (settingsCache.enabled) settingsCache.invalidate(playerId)
+        settingsCache.invalidate(playerId)
         settingsInvalidations.publish(playerId, force = true)
     }
 
@@ -546,7 +594,8 @@ constructor(
     data class ProxyCounts(val proxies: List<ProxyPlayerCount>, val total: Int)
 
     /** The session store could not answer a count. Never used for "the answer is zero". */
-    class PresenceUnavailableException : RuntimeException("player session count is unavailable")
+    class PresenceUnavailableException(message: String = "player session count is unavailable") :
+        RuntimeException(message)
 
     companion object {
         private const val HANDOFF_TOKEN_BYTES = 32
@@ -561,6 +610,7 @@ constructor(
          * headroom for that without letting one call ask for an unbounded id list.
          */
         const val MAX_LOOKUP_IDS = 100
+        const val MAX_SESSION_LOOKUP_IDS = 512
 
         /** Clamps an untrusted client-supplied limit; `<= 0` falls back to the maximum. */
         internal fun cappedSuggestLimit(limit: Int): Int =

@@ -1,5 +1,6 @@
 package gg.grounds.rest
 
+import gg.grounds.domain.PlayerSession
 import gg.grounds.presence.PlayerHeartbeatService
 import gg.grounds.presence.PlayerHeartbeatService.HeartbeatOutcome
 import gg.grounds.presence.PresenceService
@@ -8,18 +9,25 @@ import gg.grounds.presence.PresenceService.HandoffIssueOutcome
 import gg.grounds.presence.PresenceService.LogoutOutcome
 import io.micrometer.core.annotation.Timed
 import io.micrometer.core.instrument.MeterRegistry
+import io.smallrye.common.annotation.Blocking
 import jakarta.inject.Inject
 import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.DELETE
+import jakarta.ws.rs.GET
 import jakarta.ws.rs.POST
 import jakarta.ws.rs.PUT
 import jakarta.ws.rs.Path
 import jakarta.ws.rs.PathParam
 import jakarta.ws.rs.Produces
 import jakarta.ws.rs.QueryParam
+import jakarta.ws.rs.WebApplicationException
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
+import java.util.UUID
 import org.eclipse.microprofile.openapi.annotations.Operation
+import org.eclipse.microprofile.openapi.annotations.parameters.Parameter
+import org.eclipse.microprofile.openapi.annotations.responses.APIResponse
+import org.eclipse.microprofile.openapi.annotations.responses.APIResponseSchema
 import org.eclipse.microprofile.openapi.annotations.security.SecurityRequirement
 
 @Path("/v2/players")
@@ -30,6 +38,90 @@ class PlayerSessionV2Resource(
     private val heartbeatService: PlayerHeartbeatService,
 ) {
     @Inject lateinit var metrics: MeterRegistry
+
+    @POST
+    @Path("/sessions/lookup")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Blocking
+    @Operation(summary = "Read active sessions for up to 512 player UUIDs in first-request order")
+    @SessionRead
+    @APIResponse(responseCode = "400", ref = "SessionReadInvalid")
+    @APIResponse(responseCode = "401", ref = "SessionReadUnauthenticated")
+    @APIResponse(responseCode = "503", ref = "SessionReadUnavailable")
+    @APIResponseSchema(value = ExactSessionLookupResponse::class, responseCode = "200")
+    fun lookup(request: ExactSessionLookupRequest?): ExactSessionLookupResponse {
+        val raw = request?.playerIds ?: throw InvalidRequestException("playerIds is required")
+        if (raw.size > PresenceService.MAX_SESSION_LOOKUP_IDS) {
+            throw InvalidRequestException("playerIds may contain at most 512 entries")
+        }
+        val ids = raw.mapTo(linkedSetOf(), ::requirePlayerId)
+        return ExactSessionLookupResponse(
+            presence.activeSessions(ids).map(ActiveSessionResponse::from)
+        )
+    }
+
+    @GET
+    @Path("/{playerId}/session")
+    @Blocking
+    @Operation(summary = "Read the current session lease and routing for a player UUID")
+    @SessionRead
+    @APIResponse(responseCode = "400", ref = "SessionReadInvalid")
+    @APIResponse(responseCode = "401", ref = "SessionReadUnauthenticated")
+    @APIResponse(responseCode = "404", ref = "SessionReadMissing")
+    @APIResponse(responseCode = "503", ref = "SessionReadUnavailable")
+    @APIResponseSchema(value = ActiveSessionResponse::class, responseCode = "200")
+    fun activeSession(@PathParam("playerId") playerId: String): ActiveSessionResponse =
+        singleActiveSession(presence.activeSessions(setOf(requirePlayerId(playerId))))
+
+    @GET
+    @Path("/sessions")
+    @Blocking
+    @Operation(
+        summary = "Resolve an active session by its current case-insensitive player name",
+        description =
+            "Returns 404 for no active lease, 409 for an ambiguous name, and 503 when the session store cannot establish the result.",
+    )
+    @SessionRead
+    @APIResponse(responseCode = "400", ref = "SessionReadInvalid")
+    @APIResponse(responseCode = "401", ref = "SessionReadUnauthenticated")
+    @APIResponse(responseCode = "404", ref = "SessionReadMissing")
+    @APIResponse(responseCode = "409", ref = "SessionReadAmbiguous")
+    @APIResponse(responseCode = "503", ref = "SessionReadUnavailable")
+    @APIResponseSchema(value = ActiveSessionResponse::class, responseCode = "200")
+    fun activeSessionByName(
+        @Parameter(required = true) @QueryParam("name") name: String?
+    ): ActiveSessionResponse {
+        val canonical =
+            name?.trim()?.takeIf(String::isNotEmpty)
+                ?: throw InvalidRequestException("name is required")
+        return singleActiveSession(presence.activeSessionsByName(canonical))
+    }
+
+    private fun requirePlayerId(raw: String?): UUID {
+        val id = PresenceService.parsePlayerId(raw)
+        if (id == null || !id.toString().equals(raw, ignoreCase = true)) {
+            throw InvalidRequestException("playerId must be a UUID")
+        }
+        return id
+    }
+
+    private fun singleActiveSession(matches: List<PlayerSession>): ActiveSessionResponse =
+        when (matches.size) {
+            0 ->
+                throw WebApplicationException(
+                    problem(404, "No session", "No active session was found.", "not_found")
+                )
+            1 -> ActiveSessionResponse.from(matches.single())
+            else ->
+                throw WebApplicationException(
+                    problem(
+                        409,
+                        "Ambiguous name",
+                        "The name does not select one active session.",
+                        "ambiguous_name",
+                    )
+                )
+        }
 
     @POST
     @Path("/sessions")

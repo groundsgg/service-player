@@ -1,6 +1,8 @@
 package gg.grounds.rest
 
 import gg.grounds.persistence.PlayerNameRepository
+import gg.grounds.persistence.PlayerNameRepository.Setting
+import gg.grounds.persistence.PlayerNameRepository.SettingRead
 import gg.grounds.persistence.PlayerSessionRepository
 import gg.grounds.persistence.PlayerSessionRepository.CountPlayersByProxyResult
 import gg.grounds.persistence.PlayerSessionRepository.CountPlayersByServerResult
@@ -154,7 +156,8 @@ class PlayerDirectoryResourceTest {
 
     @Test
     fun `an unset locale reads as null rather than 404`() {
-        whenever(nameRepository.getLocale(playerId)).thenReturn(null)
+        whenever(nameRepository.readSetting(playerId, Setting.LOCALE))
+            .thenReturn(SettingRead.Value(null))
 
         given()
             .get("/v1/players/$playerId/locale")
@@ -208,7 +211,8 @@ class PlayerDirectoryResourceTest {
 
     @Test
     fun `an unset region reads as null rather than 404`() {
-        whenever(nameRepository.getPreferredRegion(playerId)).thenReturn(null)
+        whenever(nameRepository.readSetting(playerId, Setting.REGION))
+            .thenReturn(SettingRead.Value(null))
 
         given()
             .get("/v1/players/$playerId/region")
@@ -219,7 +223,8 @@ class PlayerDirectoryResourceTest {
 
     @Test
     fun `a stored region is read back`() {
-        whenever(nameRepository.getPreferredRegion(playerId)).thenReturn("eu")
+        whenever(nameRepository.readSetting(playerId, Setting.REGION))
+            .thenReturn(SettingRead.Value("eu"))
 
         given()
             .get("/v1/players/$playerId/region")

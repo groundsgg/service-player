@@ -1,5 +1,6 @@
 package gg.grounds.events
 
+import gg.grounds.presence.EndedSessionFence
 import gg.grounds.presence.PlayerPostgresTestResource
 import gg.grounds.support.StreamInfra
 import io.micrometer.core.instrument.MeterRegistry
@@ -48,6 +49,8 @@ class AsyncWritesIT {
     }
 
     @Inject lateinit var dataSource: DataSource
+
+    @Inject lateinit var fence: EndedSessionFence
 
     @Inject lateinit var consumer: PlayerEventConsumer
 
@@ -98,16 +101,97 @@ class AsyncWritesIT {
         val playerId = UUID.randomUUID()
         val first = UUID.randomUUID()
         val second = UUID.randomUUID()
-        claim(playerId, first).then().statusCode(201)
+        val name = "P${playerId.toString().take(8)}"
+        claim(playerId, first, name).then().statusCode(201)
 
         logout(playerId, first).then().statusCode(204)
         assertEquals(first, sessionId(playerId), "the logout is queued, the row is still there")
 
-        claim(playerId, second).then().statusCode(201)
+        given().get("/v2/players/$playerId/session").then().statusCode(404)
+        given().queryParam("name", name).get("/v2/players/sessions").then().statusCode(404)
+        fun batch() =
+            given()
+                .contentType(ContentType.JSON)
+                .body(mapOf("playerIds" to listOf(playerId)))
+                .post("/v2/players/sessions/lookup")
+        assertEquals(
+            emptyList<String>(),
+            batch()
+                .then()
+                .statusCode(200)
+                .extract()
+                .jsonPath()
+                .getList<String>("sessions.sessionId"),
+        )
+
+        claim(playerId, second, name).then().statusCode(201)
         assertEquals(second, sessionId(playerId))
+        assertEquals(
+            second.toString(),
+            given().get("/v2/players/$playerId/session").jsonPath().getString("sessionId"),
+        )
+        assertEquals(
+            second.toString(),
+            given()
+                .queryParam("name", name)
+                .get("/v2/players/sessions")
+                .jsonPath()
+                .getString("sessionId"),
+        )
+        assertEquals(
+            listOf(second.toString()),
+            batch().jsonPath().getList<String>("sessions.sessionId"),
+        )
 
         drain()
         assertEquals(second, sessionId(playerId), "the late logout of the first session is a no-op")
+    }
+
+    @Test
+    fun `a name lookup resolves after fenced collisions and refuses an incomplete candidate set`() {
+        val name = "P${UUID.randomUUID().toString().take(8)}"
+        dbSeedFencedNames(name, 511)
+        val session = UUID.randomUUID()
+        claim(UUID.randomUUID(), session, name).then().statusCode(201)
+        val path = "/v2/players/sessions"
+        assertEquals(
+            session.toString(),
+            given()
+                .queryParam("name", name)
+                .get(path)
+                .then()
+                .statusCode(200)
+                .extract()
+                .path<String>("sessionId"),
+        )
+        dbSeedFencedNames(name, 2)
+        given()
+            .queryParam("name", name)
+            .get(path)
+            .then()
+            .statusCode(503)
+            .body("code", org.hamcrest.Matchers.equalTo("store_unavailable"))
+    }
+
+    private fun dbSeedFencedNames(name: String, count: Int) {
+        dataSource.connection.use { connection ->
+            connection
+                .prepareStatement(
+                    """INSERT INTO player_sessions (player_id, session_id, player_name, connected_at, last_seen_at)
+                   SELECT gen_random_uuid(), gen_random_uuid(), ?, now(), now()
+                   FROM generate_series(1, ?) RETURNING player_id, session_id"""
+                )
+                .use { statement ->
+                    statement.setString(1, name)
+                    statement.setInt(2, count)
+                    statement.executeQuery().use { rows ->
+                        while (rows.next()) fence.add(
+                            rows.getObject(1, UUID::class.java),
+                            rows.getObject(2, UUID::class.java),
+                        )
+                    }
+                }
+        }
     }
 
     @Test

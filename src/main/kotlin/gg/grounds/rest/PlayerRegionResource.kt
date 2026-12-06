@@ -1,6 +1,7 @@
 package gg.grounds.rest
 
 import gg.grounds.presence.PresenceService
+import io.smallrye.common.annotation.Blocking
 import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.GET
 import jakarta.ws.rs.PUT
@@ -10,6 +11,7 @@ import jakarta.ws.rs.Produces
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import java.util.UUID
+import java.util.concurrent.CompletionStage
 import org.eclipse.microprofile.openapi.annotations.Operation
 import org.eclipse.microprofile.openapi.annotations.media.Content
 import org.eclipse.microprofile.openapi.annotations.media.Schema
@@ -32,6 +34,7 @@ import org.eclipse.microprofile.openapi.annotations.tags.Tag
 class PlayerRegionResource(private val presence: PresenceService) {
 
     @GET
+    @Blocking // Workload token verification may refresh JWKS synchronously.
     @Operation(
         summary = "Read a player's preferred region",
         description =
@@ -62,10 +65,21 @@ class PlayerRegionResource(private val presence: PresenceService) {
                 ],
         ),
         APIResponse(responseCode = "401", description = "Authentication is missing or invalid."),
+        APIResponse(
+            responseCode = "503",
+            description = "The preference is temporarily unavailable.",
+            content =
+                [
+                    Content(
+                        mediaType = ProblemDetails.PROBLEM_JSON,
+                        schema = Schema(implementation = ProblemDetails::class),
+                    )
+                ],
+        ),
     )
-    fun get(@PathParam("playerId") playerId: String): RegionResponse {
+    fun get(@PathParam("playerId") playerId: String): CompletionStage<RegionResponse> {
         requireUuid(playerId)
-        return RegionResponse(presence.getPreferredRegion(playerId))
+        return presence.getPreferredRegion(playerId).thenApply(::RegionResponse)
     }
 
     @PUT
