@@ -62,6 +62,8 @@ class SettingsCacheIT {
     fun `a write through the API is read back at once, from the cache afterwards`() {
         val playerId = knownPlayer()
         locale(playerId).body("locale", equalTo(null))
+        invalidations.ensureSubscribed()
+        val invalidationEpoch = invalidations.processedEpoch(playerId)
 
         given()
             .contentType(ContentType.JSON)
@@ -70,8 +72,11 @@ class SettingsCacheIT {
             .then()
             .statusCode(204)
         locale(playerId).body("locale", equalTo("de"))
-        // This runtime hears its own invalidation too; let it land before warming the cache.
-        Thread.sleep(300)
+        // This runtime hears its own invalidation too; await its cache deletion before warming
+        // L1/L2.
+        check(invalidations.awaitProcessed(playerId, invalidationEpoch, 5)) {
+            "own settings invalidation was not processed"
+        }
         locale(playerId).body("locale", equalTo("de"))
 
         // Changed behind the service's back: the cache keeps answering until told otherwise.
