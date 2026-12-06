@@ -1,6 +1,5 @@
 package gg.grounds.events
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import gg.grounds.persistence.PlayerNameRepository
 import gg.grounds.persistence.PlayerSessionRepository
 import io.micrometer.core.instrument.MeterRegistry
@@ -17,6 +16,7 @@ import java.time.Instant
 import java.util.UUID
 import org.eclipse.microprofile.config.inject.ConfigProperty
 import org.jboss.logging.Logger
+import tools.jackson.databind.ObjectMapper
 
 /**
  * The core writer: applies the session and name writes regions queued on PLAYER_EVENTS.

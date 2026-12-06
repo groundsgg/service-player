@@ -11,6 +11,7 @@ import io.quarkus.test.common.http.TestHTTPResource
 import io.quarkus.test.junit.QuarkusTest
 import io.quarkus.test.junit.QuarkusTestProfile
 import io.quarkus.test.junit.TestProfile
+import io.quarkus.test.junit.mockito.InjectSpy
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import jakarta.inject.Inject
@@ -19,12 +20,17 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse.BodyHandlers
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 import org.hamcrest.Matchers.equalTo
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Test
+import org.mockito.kotlin.anyVararg
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.whenever
 
 /**
  * The settings cache in a running service: real Postgres, Valkey as the regional level and NATS for
@@ -56,12 +62,26 @@ class SettingsCacheIT {
 
     @Inject lateinit var settingsL2: SettingsL2
 
+    @InjectSpy lateinit var settingsL2Spy: SettingsL2
+
     @TestHTTPResource lateinit var baseUri: URI
 
     @Test
     fun `a write through the API is read back at once, from the cache afterwards`() {
         val playerId = knownPlayer()
         locale(playerId).body("locale", equalTo(null))
+        invalidations.ensureSubscribed()
+        val deleteCompletion = CompletableFuture<Void>()
+        doAnswer { invocation ->
+                val completion = invocation.callRealMethod() as CompletionStage<Void>
+                completion.whenComplete { _, error ->
+                    if (error == null) deleteCompletion.complete(null)
+                    else deleteCompletion.completeExceptionally(error)
+                }
+                completion
+            }
+            .whenever(settingsL2Spy)
+            .delete(anyVararg())
 
         given()
             .contentType(ContentType.JSON)
@@ -70,8 +90,9 @@ class SettingsCacheIT {
             .then()
             .statusCode(204)
         locale(playerId).body("locale", equalTo("de"))
-        // This runtime hears its own invalidation too; let it land before warming the cache.
-        Thread.sleep(300)
+        // This runtime hears its own invalidation too; await its cache deletion before warming
+        // L1/L2.
+        deleteCompletion.get(5, SECONDS)
         locale(playerId).body("locale", equalTo("de"))
 
         // Changed behind the service's back: the cache keeps answering until told otherwise.

@@ -1,6 +1,5 @@
 package gg.grounds.events
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import gg.grounds.PlayerRole
 import gg.grounds.presence.PlayerPostgresTestResource
 import gg.grounds.support.StreamInfra
@@ -25,6 +24,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import tools.jackson.databind.ObjectMapper
 
 /**
  * The core writer as deployed (`PLAYER_ROLE=writer`, consumer on), fed through a real stream with

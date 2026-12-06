@@ -177,6 +177,7 @@ constructor(
                     }
                 }
             }
+            return
         }
     }
 

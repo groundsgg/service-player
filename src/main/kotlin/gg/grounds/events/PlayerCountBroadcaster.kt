@@ -1,6 +1,5 @@
 package gg.grounds.events
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import gg.grounds.PlayerRole
 import gg.grounds.persistence.PlayerSessionRepository
 import io.nats.client.Connection
@@ -11,6 +10,7 @@ import jakarta.enterprise.event.Observes
 import jakarta.inject.Inject
 import org.eclipse.microprofile.config.inject.ConfigProperty
 import org.jboss.logging.Logger
+import tools.jackson.databind.ObjectMapper
 
 /**
  * Publishes how many players are online, network-wide, on a fixed interval.
