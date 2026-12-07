@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.9.0](https://github.com/groundsgg/service-player/compare/v2.8.0...v2.9.0) (2026-12-07)
+
+
+### Features
+
+* **profile:** persist profile details and favourite modes ([#156](https://github.com/groundsgg/service-player/issues/156)) ([500bbb2](https://github.com/groundsgg/service-player/commit/500bbb2be1a400bc520d18176c8d513bd0b82213))
+* **settings:** expose a combined player preferences snapshot ([#168](https://github.com/groundsgg/service-player/issues/168)) ([ae5a480](https://github.com/groundsgg/service-player/commit/ae5a48048b8cbdf3a2660ae3a8a49cea564f22c3))
+
+
+### Performance Improvements
+
+* **player:** bound settings and exact-session reads ([6cc308a](https://github.com/groundsgg/service-player/commit/6cc308a88486bba48468b3994f687d5cf5450551))
+
 ## [2.8.0](https://github.com/groundsgg/service-player/compare/v2.7.2...v2.8.0) (2026-11-01)
 
 
