@@ -154,6 +154,8 @@ def main():
         a, b = bases
         status, _ = request(a, '/v1/players/counts/proxies', authenticated=False)
         assert status == 401, status
+        status, _ = request(a, '/v1/players/' + str(uuid.uuid4()) + '/settings', authenticated=False)
+        assert status == 401, status
         valid = TOKENS[b]
         TOKENS[b] = issuer.token('proxy-b', audience='wrong-audience')
         status, _ = request(b, '/v1/players/counts/proxies')
@@ -210,6 +212,12 @@ def main():
             time.sleep(0.25)
         else:
             raise AssertionError(f'remote cached locale was not invalidated: {status}, {result}')
+        status, result = request(b, f'/v1/players/{player}/settings')
+        assert status == 200 and result == {'locale': 'de-DE', 'region': None, 'sidebar': True}, (status, result)
+        status, _ = request(a, f'/v1/players/{player}/sidebar', {'enabled': False}, 'PUT')
+        assert status == 200, status
+        status, result = request(b, f'/v1/players/{player}/settings')
+        assert status == 200 and result['sidebar'] is False, (status, result)
         status, handoff = request(a, f'/v2/players/{player}/session/transfer', {'sessionId': source})
         assert status == 201 and handoff.get('token'), (status, handoff)
         status, result = request(b, '/v2/players/sessions/transfer', {'playerId': player, 'sessionId': destination, 'handoffToken': handoff['token'], 'proxyId': 'proxy-b', 'region': 'eu'})

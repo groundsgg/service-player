@@ -1,6 +1,7 @@
 package gg.grounds.persistence
 
 import gg.grounds.data.Fresh
+import gg.grounds.settings.PlayerSettingsSnapshot
 import jakarta.enterprise.context.ApplicationScoped
 import jakarta.inject.Inject
 import java.sql.SQLException
@@ -18,6 +19,28 @@ import org.jboss.logging.Logger
  */
 @ApplicationScoped
 class PlayerNameRepository @Inject constructor(private val dataSource: DataSource) {
+    /** All menu preferences owned by this service, read from one authoritative row. */
+    @Fresh
+    fun settingsSnapshot(playerId: UUID): PlayerSettingsSnapshot =
+        dataSource.connection.use { connection ->
+            connection
+                .prepareStatement(
+                    "SELECT locale, preferred_region, sidebar_enabled FROM player_names WHERE player_id = ?"
+                )
+                .use { statement ->
+                    statement.setObject(1, playerId)
+                    statement.executeQuery().use { result ->
+                        if (result.next())
+                            PlayerSettingsSnapshot(
+                                result.getString("locale"),
+                                result.getString("preferred_region"),
+                                result.getBoolean("sidebar_enabled"),
+                            )
+                        else PlayerSettingsSnapshot(null, null, true)
+                    }
+                }
+        }
+
     /** Idempotent: a repeat login just refreshes the name + last-seen timestamp. */
     @Fresh
     fun upsertName(playerId: UUID, playerName: String, seenAt: Instant): Boolean {

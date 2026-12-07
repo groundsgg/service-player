@@ -37,6 +37,41 @@ class PlayerSidebarResourceTest {
 
     private fun path(id: Any) = "/v1/players/$id/sidebar"
 
+    @Test
+    fun `settings snapshot includes current stored values and unknown player defaults`() {
+        val id = known()
+        val snapshot = "/v1/players/$id/settings"
+        given()
+            .get(snapshot)
+            .then()
+            .statusCode(200)
+            .body("locale", equalTo("de"))
+            .body("region", equalTo("eu-central"))
+            .body("sidebar", equalTo(true))
+        put(id, """{"enabled":false}""").then().statusCode(200)
+        given()
+            .contentType(ContentType.JSON)
+            .body("""{"locale":"fr"}""")
+            .put("/v1/players/$id/locale")
+            .then()
+            .statusCode(204)
+        given()
+            .get(snapshot)
+            .then()
+            .statusCode(200)
+            .body("locale", equalTo("fr"))
+            .body("region", equalTo("eu-central"))
+            .body("sidebar", equalTo(false))
+        given()
+            .get("/v1/players/${UUID.randomUUID()}/settings")
+            .then()
+            .statusCode(200)
+            .body("locale", org.hamcrest.Matchers.nullValue())
+            .body("region", org.hamcrest.Matchers.nullValue())
+            .body("sidebar", equalTo(true))
+        given().get("/v1/players/invalid/settings").then().statusCode(400)
+    }
+
     private fun put(id: Any, body: String) =
         given().contentType(ContentType.JSON).body(body).put(path(id))
 
